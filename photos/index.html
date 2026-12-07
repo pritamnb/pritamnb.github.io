@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>What I ate</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>🍜 What I ate</h1>
+    <a href="upload.html" title="Upload">+ Add</a>
+  </header>
+
+  <main>
+    <div id="feed"></div>
+    <p id="status" class="status">Loading…</p>
+    <div class="center"><button id="more" class="secondary" hidden>Load older</button></div>
+  </main>
+
+  <dialog id="lightbox">
+    <img alt="">
+    <p></p>
+  </dialog>
+
+  <script src="config.js"></script>
+  <script>
+    const cfg = window.PHOTO_CONFIG;
+    const MAX_MS = 9999999999999;
+    const feed = document.getElementById("feed");
+    const status = document.getElementById("status");
+    const more = document.getElementById("more");
+    const lightbox = document.getElementById("lightbox");
+    let token = null;
+    let lastDay = null;
+    let lastGrid = null;
+
+    // Keys look like photos/<MAX_MS - uploadTimeMs>-<rand>.jpg, so S3's
+    // alphabetical listing is already newest-first.
+    function timeFromKey(key) {
+      const inverted = Number(key.slice("photos/".length, "photos/".length + 13));
+      return new Date(MAX_MS - inverted);
+    }
+
+    function dayLabel(d) {
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      const that = new Date(d); that.setHours(0, 0, 0, 0);
+      const diff = Math.round((today - that) / 86400000);
+      if (diff === 0) return "Today";
+      if (diff === 1) return "Yesterday";
+      return d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long",
+        year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
+    }
+
+    function addPhoto(key) {
+      const when = timeFromKey(key);
+      const label = dayLabel(when);
+      if (label !== lastDay) {
+        const h = document.createElement("h2");
+        h.className = "day";
+        h.textContent = label;
+        lastGrid = document.createElement("div");
+        lastGrid.className = "grid";
+        feed.append(h, lastGrid);
+        lastDay = label;
+      }
+      const src = `${cfg.bucketUrl}/${key}`;
+      const a = document.createElement("a");
+      a.href = src;
+      const img = document.createElement("img");
+      img.src = src;
+      img.loading = "lazy";
+      img.alt = `Photo from ${when.toLocaleString()}`;
+      const t = document.createElement("time");
+      t.dateTime = when.toISOString();
+      t.textContent = when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+      a.append(img, t);
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        lightbox.querySelector("img").src = src;
+        lightbox.querySelector("p").textContent = when.toLocaleString();
+        lightbox.showModal();
+      });
+      lastGrid.append(a);
+    }
+
+    async function loadPage() {
+      more.disabled = true;
+      const params = new URLSearchParams({ "list-type": "2", prefix: "photos/", "max-keys": cfg.pageSize });
+      if (token) params.set("continuation-token", token);
+      try {
+        const res = await fetch(`${cfg.bucketUrl}/?${params}`);
+        if (!res.ok) throw new Error(`S3 returned ${res.status}`);
+        const xml = new DOMParser().parseFromString(await res.text(), "application/xml");
+        const keys = [...xml.getElementsByTagName("Key")].map((k) => k.textContent)
+          .filter((k) => /^photos\/\d{13}-/.test(k));
+        keys.forEach(addPhoto);
+        const next = xml.getElementsByTagName("NextContinuationToken")[0];
+        token = next ? next.textContent : null;
+        more.hidden = !token;
+        status.textContent = feed.children.length ? "" : "No photos yet. Check back after lunch!";
+        status.hidden = !!feed.children.length;
+      } catch (err) {
+        status.hidden = false;
+        status.textContent = "Couldn't load photos. " + err.message;
+      } finally {
+        more.disabled = false;
+      }
+    }
+
+    lightbox.addEventListener("click", () => lightbox.close());
+    more.addEventListener("click", loadPage);
+    loadPage();
+  </script>
+</body>
+</html>

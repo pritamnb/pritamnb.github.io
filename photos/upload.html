@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Add photos</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Add photos</h1>
+    <a href="./">← Feed</a>
+  </header>
+
+  <main>
+    <div class="panel" id="keyPanel">
+      <label for="uploadKey"><strong>Upload key</strong> (asked once, remembered on this device)</label>
+      <input type="password" id="uploadKey" autocomplete="current-password">
+      <button id="saveKey">Save</button>
+    </div>
+
+    <div class="panel" id="uploadPanel" hidden>
+      <label class="drop">
+        <input type="file" id="files" accept="image/*" multiple>
+        📸 Tap to take or choose photos
+      </label>
+      <ul class="queue" id="queue"></ul>
+      <div class="center"><button id="forget" class="secondary">Forget upload key</button></div>
+    </div>
+  </main>
+
+  <script src="config.js"></script>
+  <script>
+    const cfg = window.PHOTO_CONFIG;
+    const STORE = "photoUploadKey";
+    const keyPanel = document.getElementById("keyPanel");
+    const uploadPanel = document.getElementById("uploadPanel");
+    const queue = document.getElementById("queue");
+
+    function showPanels() {
+      const has = !!localStorage.getItem(STORE);
+      keyPanel.hidden = has;
+      uploadPanel.hidden = !has;
+    }
+
+    document.getElementById("saveKey").onclick = () => {
+      const v = document.getElementById("uploadKey").value.trim();
+      if (v) { localStorage.setItem(STORE, v); showPanels(); }
+    };
+    document.getElementById("forget").onclick = () => { localStorage.removeItem(STORE); showPanels(); };
+
+    // Shrink to maxDimension and re-encode as JPEG. Drawing to a canvas also
+    // strips EXIF metadata, so GPS coordinates of your home never get published.
+    async function shrink(file) {
+      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+      const scale = Math.min(1, cfg.maxDimension / Math.max(bmp.width, bmp.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bmp.width * scale);
+      canvas.height = Math.round(bmp.height * scale);
+      canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      bmp.close();
+      return new Promise((ok, fail) =>
+        canvas.toBlob((b) => (b ? ok(b) : fail(new Error("encode failed"))), "image/jpeg", cfg.jpegQuality));
+    }
+
+    async function upload(file, row) {
+      const state = row.querySelector(".state");
+      try {
+        state.textContent = "Shrinking…";
+        const blob = await shrink(file);
+        row.querySelector("img").src = URL.createObjectURL(blob);
+
+        state.textContent = "Signing…";
+        const signRes = await fetch(cfg.signerUrl, {
+          method: "POST",
+          headers: { "x-upload-key": localStorage.getItem(STORE) },
+        });
+        if (signRes.status === 401) {
+          localStorage.removeItem(STORE);
+          throw new Error("wrong upload key, enter it again");
+        }
+        if (!signRes.ok) throw new Error(`signer returned ${signRes.status}`);
+        const { url, fields } = await signRes.json();
+
+        state.textContent = `Uploading ${(blob.size / 1024).toFixed(0)} KB…`;
+        const form = new FormData();
+        Object.entries(fields).forEach(([k, v]) => form.append(k, v));
+        form.append("file", blob, "photo.jpg"); // must be the last field
+        const up = await fetch(url, { method: "POST", body: form });
+        if (!up.ok) throw new Error(`S3 returned ${up.status}`);
+
+        state.textContent = "Done ✓";
+        state.className = "state ok";
+      } catch (err) {
+        state.textContent = err.message;
+        state.className = "state err";
+        showPanels();
+      }
+    }
+
+    document.getElementById("files").addEventListener("change", async (e) => {
+      const files = [...e.target.files];
+      e.target.value = "";
+      const rows = files.map((f) => {
+        const li = document.createElement("li");
+        li.innerHTML = `<img alt=""><span></span><span class="state">Waiting…</span>`;
+        li.querySelector("span").textContent = f.name;
+        queue.prepend(li);
+        return li;
+      });
+      // One at a time keeps upload order == photo order in the feed.
+      for (let i = 0; i < files.length; i++) await upload(files[i], rows[i]);
+    });
+
+    showPanels();
+  </script>
+</body>
+</html>

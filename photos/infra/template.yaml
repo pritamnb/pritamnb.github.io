@@ -1,0 +1,186 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Food photo feed - one S3 bucket (storage + public listing) and one Lambda
+  Function URL that hands out short-lived presigned upload forms. No servers,
+  no API Gateway, no database.
+
+Parameters:
+  SiteOrigin:
+    Type: String
+    Default: https://pritamnb.github.io
+    Description: Origin of the page that uploads (no trailing slash).
+  UploadKey:
+    Type: String
+    NoEcho: true
+    MinLength: 12
+    Description: Shared secret you type once on the upload page. Stops strangers filling your bucket.
+  MaxUploadBytes:
+    Type: Number
+    Default: 5242880
+    Description: Largest single photo S3 will accept (bytes). Default 5 MB.
+
+Resources:
+  PhotoBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false      # we need a public-read bucket policy
+        RestrictPublicBuckets: false
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [GET, HEAD]
+            AllowedOrigins: ["*"]
+            AllowedHeaders: ["*"]
+            MaxAge: 86400
+          - AllowedMethods: [POST]
+            AllowedOrigins: [!Ref SiteOrigin]
+            AllowedHeaders: ["*"]
+            MaxAge: 86400
+      LifecycleConfiguration:
+        Rules:
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  PhotoBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PhotoBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: PublicReadPhotos
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "${PhotoBucket.Arn}/photos/*"
+          - Sid: PublicListPhotosPrefixOnly
+            Effect: Allow
+            Principal: "*"
+            Action: s3:ListBucket
+            Resource: !GetAtt PhotoBucket.Arn
+            Condition:
+              StringEquals:
+                s3:prefix: "photos/"
+
+  SignerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: put-photos-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${PhotoBucket.Arn}/photos/*"
+
+  SignerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${SignerFunction}"
+      RetentionInDays: 7
+
+  SignerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 5
+      Role: !GetAtt SignerRole.Arn
+      Environment:
+        Variables:
+          BUCKET: !Ref PhotoBucket
+          UPLOAD_KEY: !Ref UploadKey
+          MAX_BYTES: !Ref MaxUploadBytes
+      Code:
+        ZipFile: |
+          import hmac, json, os, time, uuid
+          import boto3
+          from botocore.config import Config
+
+          REGION = os.environ["AWS_REGION"]
+          # Regional, virtual-hosted endpoint: avoids a 307 redirect (which
+          # breaks the browser's CORS upload) for buckets outside us-east-1.
+          s3 = boto3.client("s3", region_name=REGION,
+                            endpoint_url="https://s3.%s.amazonaws.com" % REGION,
+                            config=Config(signature_version="s3v4",
+                                          s3={"addressing_style": "virtual"}))
+          BUCKET = os.environ["BUCKET"]
+          UPLOAD_KEY = os.environ["UPLOAD_KEY"].encode()
+          MAX_BYTES = int(os.environ["MAX_BYTES"])
+          # Keys sort ascending in S3 listings, so store an *inverted* timestamp:
+          # the newest photo always lists first, and paging needs no database.
+          MAX_MS = 9_999_999_999_999
+
+          def reply(status, body):
+              return {"statusCode": status,
+                      "headers": {"content-type": "application/json"},
+                      "body": json.dumps(body)}
+
+          def handler(event, context):
+              supplied = (event.get("headers") or {}).get("x-upload-key", "").encode()
+              if not hmac.compare_digest(supplied, UPLOAD_KEY):
+                  return reply(401, {"error": "bad upload key"})
+              key = "photos/%013d-%s.jpg" % (MAX_MS - int(time.time() * 1000),
+                                             uuid.uuid4().hex[:8])
+              cache = "public, max-age=31536000, immutable"
+              post = s3.generate_presigned_post(
+                  Bucket=BUCKET, Key=key,
+                  Fields={"Content-Type": "image/jpeg", "Cache-Control": cache},
+                  Conditions=[{"Content-Type": "image/jpeg"},
+                              {"Cache-Control": cache},
+                              ["content-length-range", 1, MAX_BYTES]],
+                  ExpiresIn=120)
+              return reply(200, {"key": key, "url": post["url"], "fields": post["fields"]})
+
+  SignerUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !Ref SignerFunction
+      AuthType: NONE
+      Cors:
+        AllowOrigins: [!Ref SiteOrigin]
+        AllowMethods: [POST]
+        AllowHeaders: [x-upload-key, content-type]
+        MaxAge: 86400
+
+  SignerUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SignerFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionUrlAuthType: NONE
+
+  SignerInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SignerFunction
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+Outputs:
+  BucketBaseUrl:
+    Description: Paste into photos/config.js as bucketUrl
+    Value: !Sub "https://${PhotoBucket}.s3.${AWS::Region}.amazonaws.com"
+  SignerUrl:
+    Description: Paste into photos/config.js as signerUrl
+    Value: !GetAtt SignerUrl.FunctionUrl
