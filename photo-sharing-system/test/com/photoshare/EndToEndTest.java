@@ -7,7 +7,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
@@ -17,7 +16,7 @@ import java.util.Set;
 
 /**
  * End-to-end test that boots the real server on a random port and drives it over HTTP.
- * No test framework needed: run with `./test.sh`. Exits non-zero on the first failure.
+ * No test framework needed: see README.md for the javac/java commands. Exits non-zero on the first failure.
  */
 public final class EndToEndTest {
     // 1x1 transparent PNG
@@ -35,7 +34,7 @@ public final class EndToEndTest {
         config.port = 0;
         config.celebrityThreshold = 3;
         config.rateLimitCapacity = 10_000;
-        app = new App(config, Path.of("public"));
+        app = new App(config);
         app.start();
         base = "http://localhost:" + app.port();
         try {
@@ -131,7 +130,7 @@ public final class EndToEndTest {
 
         // share page is public
         Res share = get("/p/" + postId, null);
-        check(share.status == 200 && share.raw.contains("Best ramen in town") && share.raw.contains("<img"), "public share page renders", null);
+        check(share.status == 200 && share.raw.contains("Best ramen in town") && ((List<?>) share.body.get("images")).size() == 4, "public share url returns the post", share);
         check(get("/v1/posts/" + postId, null).status == 200, "GET post (CRUD) is public", null);
 
         // profile
@@ -202,7 +201,7 @@ public final class EndToEndTest {
         c.port = 0;
         c.rateLimitCapacity = 5;
         c.rateLimitRefillPerSec = 0.001;
-        app = new App(c, Path.of("public"));
+        app = new App(c);
         app.start();
         base = "http://localhost:" + app.port();
         int last = 0;

@@ -16,10 +16,6 @@ public record Response(int status, String contentType, byte[] body, Map<String, 
         return json(200, value);
     }
 
-    public static Response html(int status, String html) {
-        return new Response(status, "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8), new LinkedHashMap<>());
-    }
-
     public static Response bytes(String contentType, byte[] body) {
         return new Response(200, contentType, body, new LinkedHashMap<>());
     }

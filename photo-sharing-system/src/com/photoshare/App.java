@@ -17,7 +17,6 @@ import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -30,7 +29,7 @@ public final class App {
     public final MessageQueue mq;
     public final HttpServer server;
 
-    public App(Config config, Path publicDir) throws IOException {
+    public App(Config config) throws IOException {
         this.config = config;
         this.mq = new MessageQueue(config.queueMaxAttempts, config.queueRetryDelayMs);
 
@@ -43,7 +42,7 @@ public final class App {
 
         AtomicReference<LoadBalancer> lbRef = new AtomicReference<>();
         Router router = ApiGateway.routes(config, auth, email, uploads, followers, timeline, monitor, mq,
-                () -> lbRef.get().stats(), publicDir);
+                () -> lbRef.get().stats());
 
         List<ApiGateway> gateways = new ArrayList<>();
         for (int i = 1; i <= config.gatewayInstances; i++) gateways.add(new ApiGateway("gw-" + i, router, auth, monitor));
@@ -63,10 +62,10 @@ public final class App {
 
     public static void main(String[] args) throws IOException {
         Config config = new Config();
-        Path publicDir = Path.of(System.getProperty("photoshare.public", "public"));
-        App app = new App(config, publicDir);
+        App app = new App(config);
         app.start();
         System.out.println("Photo sharing system running on http://localhost:" + app.port());
         System.out.println("All data is in memory and disappears when you stop the process.");
+        System.out.println("Use the console client: java -cp out com.photoshare.cli.Client");
     }
 }

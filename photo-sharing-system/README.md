@@ -5,15 +5,43 @@ diagram is a real Java class. Every database is a `ConcurrentHashMap`. It has
 **no external dependencies and makes no network connections**: it uses only the
 JDK (21+), and its HTTP server is `com.sun.net.httpserver`.
 
-## Run
+The whole project is Java: server, console client and tests. There is no HTML/JS frontend and there are no scripts.
+
+## Build and run
 
 ```bash
-./run.sh            # http://localhost:8080  (PORT=9000 ./run.sh to change)
-./test.sh           # 60 end-to-end checks against a real server on a random port
+javac -d out $(find src test -name '*.java')       # Windows: see note below
+
+java -cp out com.photoshare.App                    # API server on http://localhost:8080 (PORT=9000 to change)
+java -cp out com.photoshare.cli.Client             # console client, in a second terminal
+java -cp out com.photoshare.cli.Client --embedded  # or: server + client in one JVM
+java -cp out com.photoshare.EndToEndTest           # 60 end-to-end checks
 ```
 
-Open the page, register two accounts, follow one from the other (People tab),
-upload 1–5 photos, and check the timeline. Stopping the process wipes all data.
+On Windows PowerShell, compile with:
+`javac -d out (Get-ChildItem -Recurse -Filter *.java src,test).FullName`
+
+### Console client session
+
+```
+guest> register alice alice@ex.com password123
+guest> register bob bob@ex.com password123
+guest> outbox                                   # verification links ("sent" emails)
+guest> login bob@ex.com password123
+@bob> follow alice
+@bob> logout
+guest> login alice@ex.com password123
+@alice> upload food tacos1.jpg tacos2.jpg -c "Tacos at the market"
+  uploaded 2 image(s), post id 55d8...
+  share url: http://localhost:8080/p/55d8...
+@alice> logout
+guest> login bob@ex.com password123
+@bob> timeline                                  # alice's post, fanned out to bob
+@bob> download 55d8... ./photos                 # pull the images back out of "S3"
+```
+
+Type `help` for all commands (profile, suggest, followers, delete, metrics, activity, ...).
+Stopping the server wipes all data.
 
 ## How the diagram maps to code
 
@@ -35,8 +63,8 @@ upload 1–5 photos, and check the timeline. Stopping the process wipes all data
 | Fan-out read (popular / "trump") | `TimelineService.read` | accounts with ≥ `CELEBRITY_THRESHOLD` followers aren't pushed; their posts are merged in at read time |
 | Timeline (Redis, timestamp) | `TimelineService.read` | newest first, `?limit=&before=` cursor |
 | Profile | `GET /v1/profile?account_id=` | email visible only to the account owner |
-| share with friends (share url) | `GET /p/{postId}` | public HTML page with the photos |
-| Monitoring (AKHQ/Grafana/logs) | `service/Monitor` | `GET /v1/metrics`, `GET /v1/activity`, "Monitoring" tab |
+| share with friends (share url) | `GET /p/{postId}` | public, no login: post + image urls as JSON |
+| Monitoring (AKHQ/Grafana/logs) | `service/Monitor` | `GET /v1/metrics`, `GET /v1/activity`, client `metrics` / `activity` |
 
 ## API
 
@@ -55,17 +83,17 @@ upload 1–5 photos, and check the timeline. Stopping the process wipes all data
 | GET | `/v1/users/{idOrName}/followers` · `/following` | – |
 | GET | `/v1/suggestions` | Bearer |
 | GET | `/v1/metrics` · `/v1/activity` · `/v1/dev/outbox` · `/health` | – |
-| GET | `/p/{postId}` (share page) · `/s3/{key}` (image bytes) | – |
+| GET | `/p/{postId}` (share url) · `/s3/{key}` (image bytes) | – |
 
 Categories: `food, travel, nature, people, pets, art, other`.
 
 ## Things to try
 
 - Register with an email ending in `@bounce.test`. The email consumer fails 3 times
-  and the message lands in the DLQ (see the Monitoring tab).
+  and the message lands in the DLQ (client command `metrics`).
 - Have 3 accounts follow one user (the default `CELEBRITY_THRESHOLD=3`). That user's new posts
   skip fan-out on write (`skippedPopularPosts` in metrics), but followers still see them.
-- `RATE_LIMIT_CAPACITY=5 ./run.sh`, then refresh quickly to get `429`s.
+- Start the server with `RATE_LIMIT_CAPACITY=5`, then send a few quick commands to get `429`s.
 
 ## Limitations (it's a demo)
 
